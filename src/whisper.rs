@@ -95,7 +95,7 @@ fn with_cpp(media: &Path, model: &str, secs: u64) -> Result<Vec<Seg>> {
     let dir = tempfile::tempdir()?;
     let wav = dir.path().join("a.wav");
     let a = sv!["-v", "error", "-y", "-i", ps(media), "-vn", "-ac", "1", "-ar", "16000", "-c:a", "pcm_s16le", ps(&wav)];
-    let o = run(&mut args(&ffmpeg()?, &a), None, 120)?;
+    let o = run_heavy(&ffmpeg()?, &a, 120)?;
     if !o.ok {
         bail!("no se pudo leer el audio: {}", tail(&o.stderr, 180));
     }
@@ -104,7 +104,7 @@ fn with_cpp(media: &Path, model: &str, secs: u64) -> Result<Vec<Seg>> {
     if let Some(v) = vad {
         a.extend(sv!["--vad", "-vm", ps(&v)]);
     }
-    let o = run(&mut args(&bin, &a), None, secs)?;
+    let o = run_heavy(&bin, &a, secs)?;
     let raw = read_lossy(&out.with_extension("json"));
     let d: Value = match raw {
         Some(r) if o.ok => serde_json::from_str(&r)?,
@@ -125,7 +125,7 @@ fn with_python(media: &Path, model: &str, secs: u64) -> Result<Vec<Seg>> {
     let py = python().ok_or_else(|| anyhow!("falta faster-whisper"))?;
     let dir = tempfile::tempdir()?;
     let out = dir.path().join("t.json");
-    let o = run(&mut args(&py, &sv![ps(&helper()), ps(media), ps(&out), "--model", model]), None, secs)?;
+    let o = run_heavy(&py, &sv![ps(&helper()), ps(media), ps(&out), "--model", model], secs)?;
     let d = read_json(&out).filter(|_| o.ok).ok_or_else(|| anyhow!("{}", tail(&o.stderr, 180)))?;
     Ok(arr(&d, "segments").iter().map(|s| Seg { start: gf(s, "start"), end: gf(s, "end"), text: gs(s, "text") }).collect())
 }

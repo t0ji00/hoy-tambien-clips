@@ -276,6 +276,11 @@ impl Out {
 
 /// Ejecuta un comando, captura su salida y lo detiene si pasa de `secs` segundos.
 pub fn run(cmd: &mut Command, input: Option<&str>, secs: u64) -> Result<Out> {
+    run_watched(cmd, input, secs, &mut |_| {})
+}
+
+/// `run` que además avisa del número de proceso mientras sigue vivo.
+fn run_watched(cmd: &mut Command, input: Option<&str>, secs: u64, watch: &mut dyn FnMut(u32)) -> Result<Out> {
     let name = cmd.get_program().to_string_lossy().into_owned();
     cmd.stdin(if input.is_some() { Stdio::piped() } else { Stdio::null() })
         .stdout(Stdio::piped())
@@ -306,6 +311,7 @@ pub fn run(cmd: &mut Command, input: Option<&str>, secs: u64) -> Result<Out> {
         if let Some(s) = child.try_wait()? {
             break s;
         }
+        watch(child.id());
         if start.elapsed() > Duration::from_secs(secs) {
             let _ = child.kill();
             let _ = child.wait();
@@ -323,6 +329,36 @@ pub fn run(cmd: &mut Command, input: Option<&str>, secs: u64) -> Result<Out> {
         stderr: String::from_utf8_lossy(&he.join().unwrap_or_default()).into_owned(),
     })
 }
+
+/// Como `run`, para ffmpeg y Whisper: en las tareas usa los núcleos de bajo consumo mientras haya clips de reserva,
+/// y pasa a velocidad normal, aun a mitad del trabajo, si se van a acabar. Con mucho más margen de tiempo:
+/// Whisper tarda unas 14 veces más ahí, y aún más si la Mac está ocupada.
+/// Lo que se pide desde el panel (por ejemplo, rehacer un clip) va a velocidad normal.
+pub fn run_heavy(bin: &str, a: &[String], secs: u64) -> Result<Out> {
+    if !HEAVY_LOW.load(std::sync::atomic::Ordering::Relaxed) {
+        return run(&mut args(bin, a), None, secs);
+    }
+    // Se cambia desde fuera porque lo lanzado ya con «taskpolicy -b» no puede volver a velocidad normal
+    let mut low = false;
+    let mut next = Instant::now();
+    run_watched(&mut args(bin, a), None, secs * 10, &mut |pid| {
+        if Instant::now() < next {
+            return;
+        }
+        next = Instant::now() + Duration::from_secs(30);
+        let want = crate::piloto::can_go_slow();
+        if want != low {
+            let flag = if want { "-b" } else { "-B" };
+            let ok = Command::new("/usr/sbin/taskpolicy").args([flag, "-p", &pid.to_string()]).stderr(Stdio::null()).status();
+            if ok.is_ok_and(|s| s.success()) {
+                low = want;
+            }
+        }
+    })
+}
+
+/// Lo enciende el proceso de una tarea; el panel nunca.
+pub static HEAVY_LOW: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 pub fn args(bin: &str, a: &[String]) -> Command {
     let mut c = Command::new(bin);

@@ -71,15 +71,17 @@ fn process(c: &Candidate, video: &Path, meta: &Value, s: &Settings, log: &Logger
         return Ok(0);
     }
     let out_dir = output().join(&c.id);
-    let used: Vec<(f64, f64)> = if o.exclude_used {
-        load_queue()
-            .iter()
-            .filter(|i| gs(i, "stream_id") == c.id || gs(i, "source_url") == c.url)
-            .map(|i| (gf(i, "start"), gf(i, "end")))
-            .collect()
-    } else {
-        vec![]
-    };
+    // Un momento ya publicado no se repite al rehacer un video; con «Otros momentos», tampoco los que siguen en la cola
+    let source = gs(meta, "source_video_id");
+    let used: Vec<(f64, f64)> = load_queue()
+        .iter()
+        .filter(|i| {
+            let id = gs(i, "stream_id");
+            id == c.id || gs(i, "source_url") == c.url || (!source.is_empty() && id == source)
+        })
+        .filter(|i| o.exclude_used || (!o.clean && gs(i, "status") == "publicado"))
+        .map(|i| (gf(i, "start"), gf(i, "end")))
+        .collect();
     if o.clean {
         let n = publisher::purge_stream(&c.id, &out_dir)?;
         log.log("editor", format!("Limpiados {n} clip(s) antiguos antes de rehacer edición."));
@@ -213,6 +215,7 @@ pub fn run_pipeline(o: &Options) -> bool {
     let s = Settings::load();
     let log = Logger::new(logs().join(format!("{}.log", Local::now().format("%Y-%m-%d-%H%M%S"))));
     rm(&pause_file());
+    HEAVY_LOW.store(low_power(), std::sync::atomic::Ordering::Relaxed);
     log.log("sistema", format!("Iniciando Hoy También Clips (modo={}, demo={})", o.mode, o.demo));
     let detail = "Buscando directos nuevos...";
     write_progress(Prog { active: true, stage: "radar", percent: Some(5.0), detail, reset: true, ..Default::default() });

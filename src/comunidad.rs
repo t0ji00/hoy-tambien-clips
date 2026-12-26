@@ -586,7 +586,7 @@ pub fn suggest(text: &str, title: &str, streamer: &str, platform: &str) -> Resul
     if text.is_empty() {
         bail!("El comentario está vacío.");
     }
-    let s = Settings::load();
+    let s = llm::for_replies(&Settings::load());
     let fallback = json!({"source": "local", "replies": [
         {"tono": "Cercano", "texto": "¡Gracias por comentar! 🙌 ¿Te gustaría ver Parte 2 de ese momento?"},
         {"tono": "Debate", "texto": "Buen punto. ¿Y tú qué habrías hecho ahí en vivo? Te leo 👇"},
@@ -613,7 +613,7 @@ pub fn suggest(text: &str, title: &str, streamer: &str, platform: &str) -> Resul
          Devuelve JSON con 'replies' (lista de 2 objetos con 'tono' y 'texto').",
         or(streamer), or(title), cut(text, 400)
     );
-    let out = llm::ask(&s, system, &prompt, &schema, 45).unwrap_or_default();
+    let out = llm::ask(&s, "respuestas", system, &prompt, &schema, 45).map(|x| x.0).unwrap_or_default();
     let items: Vec<Value> = arr(&out, "replies")
         .iter()
         .filter(|x| !gs(x, "texto").trim().is_empty())

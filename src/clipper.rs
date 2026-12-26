@@ -60,6 +60,10 @@ pub struct Clip {
     pub intro_voice: String,
     pub hook_style: String,
     pub debate_question: String,
+    /// Lo que ya se transcribió de este tramo, contado desde el inicio del clip.
+    pub segs: Option<Vec<Seg>>,
+    /// Elegido solo por volumen porque falló la transcripción o la IA: no se publica sin revisarlo.
+    pub by_volume: bool,
 }
 
 pub fn probe_duration(p: &Path) -> f64 {
@@ -78,7 +82,7 @@ pub fn pcm(p: &Path, rate: u32, max_secs: Option<u32>, timeout: u64) -> Result<V
         a.extend(sv!["-t", t]);
     }
     a.extend(sv!["-vn", "-ac", "1", "-ar", rate, "-f", "s16le", "-"]);
-    let o = run(&mut args(&ffmpeg()?, &a), None, timeout)?;
+    let o = run_heavy(&ffmpeg()?, &a, timeout)?;
     if !o.ok {
         return Ok(vec![]);
     }
@@ -139,12 +143,47 @@ fn overlaps(s: f64, e: f64, used: &[(f64, f64)], slack: f64) -> bool {
     used.iter().any(|(a, b)| !(e <= a + slack || s >= b - slack))
 }
 
-/// En videos largos transcribe solo los tramos con más energía.
+/// Junta tramos que se tocan o casi, para no cargar Whisper por cada uno.
+fn join_windows(w: &[(f64, f64)]) -> Vec<(f64, f64)> {
+    let mut out: Vec<(f64, f64)> = vec![];
+    for (a, b) in w {
+        match out.last_mut() {
+            Some(l) if *a <= l.1 + 5.0 => l.1 = l.1.max(*b),
+            _ => out.push((*a, *b)),
+        }
+    }
+    out
+}
+
+/// Texto ya transcrito entre `start` y `end`. Nada si el tramo no se escuchó completo.
+pub fn reuse(segs: &[Seg], heard: &[(f64, f64)], start: f64, end: f64) -> Option<Vec<Seg>> {
+    heard.iter().find(|(a, b)| *a <= start + 0.25 && *b >= end - 0.25)?;
+    let mut out = vec![];
+    for g in segs.iter().filter(|g| g.end > start && g.start < end) {
+        // En los bordes solo quedan las palabras que caen dentro, repartiendo el tiempo por letras
+        let total = g.text.split_whitespace().map(|w| w.chars().count()).sum::<usize>().max(1) as f64;
+        let (mut t, mut words) = (g.start, vec![]);
+        for w in g.text.split_whitespace() {
+            let d = (g.end - g.start) * w.chars().count() as f64 / total;
+            if (start..end).contains(&(t + d / 2.0)) {
+                words.push(w);
+            }
+            t += d;
+        }
+        let (a, b) = (g.start.max(start) - start, g.end.min(end) - start);
+        if !words.is_empty() && b > a {
+            out.push(Seg { start: round(a, 2), end: round(b, 2), text: words.join(" ") });
+        }
+    }
+    Some(out)
+}
+
+/// En videos largos transcribe solo los tramos con más energía. Devuelve también los tramos escuchados.
 fn transcribe_windows(
     video: &Path, peaks: &[(usize, f64)], duration: f64, s: &Settings, log: &Logger, streamer: &str, excluded: &[(f64, f64)],
-) -> Vec<Seg> {
+) -> (Vec<Seg>, Vec<(f64, f64)>) {
     const LEN: f64 = 55.0;
-    let (Ok(ff), Ok(dir)) = (ffmpeg(), tempfile::tempdir()) else { return vec![] };
+    let (Ok(ff), Ok(dir)) = (ffmpeg(), tempfile::tempdir()) else { return Default::default() };
     let mut chosen: Vec<(f64, f64)> = vec![];
     for (sec, _) in peaks {
         if chosen.len() >= 8 {
@@ -157,7 +196,11 @@ fn transcribe_windows(
         }
     }
     chosen.sort_by(|a, b| a.0.total_cmp(&b.0));
+    if saving() {
+        chosen = join_windows(&chosen);
+    }
     let mut out = vec![];
+    let mut heard = vec![];
     for (i, (start, end)) in chosen.iter().enumerate() {
         let n = i + 1;
         progress(
@@ -170,16 +213,21 @@ fn transcribe_windows(
             "-v", "error", "-y", "-ss", format!("{start:.2}"), "-i", ps(video), "-t", format!("{:.2}", end - start),
             "-vn", "-ac", "1", "-ar", "16000", ps(&wav),
         ];
-        if !run(&mut args(&ff, &a), None, 60).is_ok_and(|o| o.ok) {
+        if !run_heavy(&ff, &a, 60).is_ok_and(|o| o.ok) {
             continue;
         }
-        out.extend(whisper::transcribe(&wav, s, log, 120).into_iter().map(|g| Seg {
+        let secs = ((end - start) * 3.0).max(120.0) as u64;
+        let segs = whisper::transcribe(&wav, s, log, secs);
+        if !segs.is_empty() {
+            heard.push((*start, *end));
+        }
+        out.extend(segs.into_iter().map(|g| Seg {
             start: round(g.start + start, 2),
             end: round(g.end + start, 2),
             text: g.text,
         }));
     }
-    out
+    (out, heard)
 }
 
 /// Pista para la IA: el estilo que mejor funciona en este canal.
@@ -271,10 +319,13 @@ fn select_with_ai(segs: &[Seg], peaks: &[(usize, f64)], meta: &Value, duration: 
         gs(meta, "handle"), gs(meta, "title"), s.clips_per_stream, s.clip_min_seconds, s.clip_max_seconds, peaks_txt.join(", ")
     );
     log.log("momentos", format!("Analizando transcripción con {}...", llm::label(s)));
-    let out = match llm::ask(s, &system, &prompt, &schema, 180) {
-        Ok(o) => o,
+    let out = match llm::ask(s, "clips", &system, &prompt, &schema, 180) {
+        Ok((o, who)) => {
+            log.log("momentos", format!("Respondió {who}."));
+            o
+        }
         Err(e) => {
-            log.log("momentos", format!("{} no respondió; uso picos de audio ({e})", llm::label(s)));
+            log.log("momentos", format!("La IA no respondió; uso picos de audio ({e})"));
             return vec![];
         }
     };
@@ -326,6 +377,8 @@ fn select_with_ai(segs: &[Seg], peaks: &[(usize, f64)], meta: &Value, duration: 
             description: desc,
             hashtags: tags,
             hook_style: style,
+            segs: None,
+            by_volume: false,
         });
     }
     sel
@@ -360,15 +413,19 @@ pub fn detect(video: &Path, meta: &Value, s: &Settings, log: &Logger, excluded: 
         log.log("momentos", format!("Excluyendo {} tramo(s) ya usados para buscar otros clips.", excluded.len()));
     }
 
+    // «none» es elegir por volumen a propósito; en los demás casos llegar al final sin IA es un fallo
+    let wanted_ai = !gb(meta, "is_demo") && s.llm_backend != "none";
     if !gb(meta, "is_demo") && llm::ready(s) && !whisper::engine(&s.whisper_model).is_empty() {
-        let segs = if duration > 720.0 && !peaks.is_empty() {
+        let (segs, heard) = if duration > 720.0 && !peaks.is_empty() {
             log.log("momentos", format!("Video largo ({:.0} min): transcribiendo los 8 picos más fuertes ({})...", duration / 60.0, s.whisper_model));
             transcribe_windows(video, &peaks, duration, s, log, &who, excluded)
         } else {
             let m = format!("Transcribiendo con {} ({})...", whisper::engine(&s.whisper_model), s.whisper_model);
             log.log("momentos", &m);
             progress(40.0, &m, &who);
-            whisper::transcribe(video, s, log, 300)
+            let g = whisper::transcribe(video, s, log, (duration * 3.0).max(300.0) as u64);
+            let heard = if g.is_empty() { vec![] } else { vec![(0.0, duration)] };
+            (g, heard)
         };
         if !segs.is_empty() {
             log.log("momentos", format!("Transcripción lista ({} segmentos).", segs.len()));
@@ -377,7 +434,12 @@ pub fn detect(video: &Path, meta: &Value, s: &Settings, log: &Logger, excluded: 
             let mut clips = select_with_ai(&segs, &peaks, meta, duration, s, log);
             if !clips.is_empty() {
                 clips.sort_by(|a, b| b.score.total_cmp(&a.score));
-                let m = format!("{ai} seleccionó {} clips virales.", clips.len());
+                // Si la IA eligió un tramo que nadie transcribió, el título es inventado: que espere revisión
+                clips.iter_mut().for_each(|c| c.by_volume = !heard.iter().any(|(a, b)| c.start < *b && c.end > *a));
+                if saving() {
+                    clips.iter_mut().for_each(|c| c.segs = reuse(&segs, &heard, c.start, c.end));
+                }
+                let m = format!("La IA seleccionó {} clips virales.", clips.len());
                 log.log("momentos", &m);
                 progress(100.0, &m, &who);
                 return Ok(clips);
@@ -403,6 +465,8 @@ pub fn detect(video: &Path, meta: &Value, s: &Settings, log: &Logger, excluded: 
             hashtags,
             intro_voice: String::new(),
             hook_style: style.into(),
+            segs: None,
+            by_volume: wanted_ai,
         }
     };
     let mut clips: Vec<Clip> = vec![];
@@ -433,6 +497,9 @@ pub fn detect(video: &Path, meta: &Value, s: &Settings, log: &Logger, excluded: 
     }
     clips.sort_by(|a, b| b.score.total_cmp(&a.score));
     log.log("momentos", format!("Detectados {} momentos destacados.", clips.len()));
+    if wanted_ai {
+        log.log("momentos", "Sin transcripción o sin IA: estos clips esperan revisión y no se publican solos.");
+    }
     Ok(clips)
 }
 
@@ -458,8 +525,59 @@ mod tests {
     }
 
     #[test]
+    fn reutiliza_transcripcion() {
+        assert_eq!(join_windows(&[(0.0, 55.0), (58.0, 100.0), (200.0, 255.0)]), [(0.0, 100.0), (200.0, 255.0)]);
+        let g = [
+            Seg { start: 8.0, end: 12.0, text: "aaaa bbbb".into() },
+            Seg { start: 12.0, end: 15.0, text: "dentro".into() },
+            Seg { start: 40.0, end: 42.0, text: "fuera".into() },
+        ];
+        let r = reuse(&g, &[(0.0, 55.0)], 10.0, 30.0).unwrap();
+        assert_eq!(r.iter().map(|s| (s.start, s.end, s.text.as_str())).collect::<Vec<_>>(), [(0.0, 2.0, "bbbb"), (2.0, 5.0, "dentro")]);
+        assert!(reuse(&g, &[(0.0, 20.0)], 10.0, 30.0).is_none());
+    }
+
+    #[test]
     fn solapes() {
         assert!(overlaps(10.0, 20.0, &[(15.0, 30.0)], 3.0));
         assert!(!overlaps(10.0, 17.0, &[(15.0, 30.0)], 3.0));
+    }
+
+    /// Qué momentos y títulos elige cada IA con la misma transcripción. Se corre a mano:
+    /// PRUEBA_VIDEO=.../source.mp4 PRUEBA_IAS=claude_code:sonnet,agy:gemini-helium-medium cargo test --release elegir -- --ignored --nocapture
+    /// Guarda la transcripción en logs/ para no repetirla; los tokens quedan en logs/ia.jsonl.
+    #[test]
+    #[ignore]
+    fn elegir() {
+        load_env();
+        let video = std::path::PathBuf::from(std::env::var("PRUEBA_VIDEO").unwrap());
+        let folder = video.parent().unwrap();
+        let name = folder.file_name().unwrap().to_string_lossy().to_string();
+        let meta = read_json(&folder.join("metadata.json")).unwrap();
+        let s = Settings::load();
+        let log = Logger::new(logs().join("prueba.log"));
+        let duration = probe_duration(&video);
+        let energy = energy_profile(&video);
+        let max = energy.iter().copied().fold(0.0, f64::max).max(1e-9);
+        let mut peaks: Vec<(usize, f64)> = energy.iter().enumerate().map(|(i, v)| (i, v / max)).collect();
+        peaks.sort_by(|a, b| b.1.total_cmp(&a.1));
+        let cache = logs().join(format!("texto_{name}.json"));
+        if !cache.exists() {
+            let (g, heard) = transcribe_windows(&video, &peaks, duration, &s, &log, "prueba", &[]);
+            let g: Vec<Value> = g.iter().map(|x| json!([x.start, x.end, x.text])).collect();
+            write_json(&cache, &json!({"segs": g, "heard": heard})).unwrap();
+        }
+        let v = read_json(&cache).unwrap();
+        let f = |x: &Value| x.as_f64().unwrap();
+        let segs: Vec<Seg> =
+            arr(&v, "segs").iter().map(|x| Seg { start: f(&x[0]), end: f(&x[1]), text: x[2].as_str().unwrap().into() }).collect();
+        for ia in std::env::var("PRUEBA_IAS").unwrap_or_default().split(',').filter(|x| !x.is_empty()) {
+            let s = llm::for_replies(&Settings { replies_ai: ia.into(), backup_ai: "none".into(), ..s.clone() });
+            println!("\n=== {name} · {ia}");
+            for c in select_with_ai(&segs, &peaks, &meta, duration, &s, &log) {
+                let ok = arr(&v, "heard").iter().any(|h| c.start < f(&h[1]) && c.end > f(&h[0]));
+                println!("{:.0}-{:.0} ({:.0} s) {:.1} {} | {} | {} | transcrito: {ok}", c.start, c.end, c.duration, c.score, c.title, c.intro_voice, c.hook_style);
+            }
+        }
     }
 }

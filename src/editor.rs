@@ -23,7 +23,7 @@ fn ff(a: Vec<String>, out: &Path, secs: u64) -> Result<(), String> {
     let mut all = sv!["-y"];
     all.extend(a);
     all.push(ps(out));
-    match run(&mut args(&bin, &all), None, secs) {
+    match run_heavy(&bin, &all, secs) {
         Ok(o) if o.ok && out.exists() => Ok(()),
         Ok(o) => Err(tail(&o.stderr, 300)),
         Err(e) => Err(e.to_string()),
@@ -203,26 +203,47 @@ fn subtitle_png(text: &str, out: &Path) -> Result<()> {
     Ok(img.save(out)?)
 }
 
-fn burn_subtitles(video: &Path, srt: &Path, y: &str, log: &Logger) -> bool {
+/// Entradas de ffmpeg y el número que le toca a cada una.
+struct Inputs {
+    a: Vec<String>,
+    n: usize,
+}
+
+impl Inputs {
+    fn new(p: &Path) -> Self {
+        Self { a: sv!["-i", ps(p)], n: 1 }
+    }
+    fn add(&mut self, p: &Path) -> usize {
+        self.a.extend(sv!["-i", ps(p)]);
+        self.n += 1;
+        self.n - 1
+    }
+}
+
+/// Un letrero por frase, cada uno en su momento.
+fn subtitle_chain(srt: &Path, y: &str, dir: &Path, inp: &mut Inputs, from: &str) -> Option<(Vec<String>, String)> {
     let mut subs = split_subs(&parse_srt(srt));
     subs.truncate(90); // tope para que el comando de ffmpeg siga siendo rápido
-    let Ok(dir) = tempfile::tempdir() else { return false };
     if subs.is_empty() {
-        return false;
+        return None;
     }
-    let mut a = sv!["-i", ps(video)];
     let mut chains = vec![];
-    let mut cur = "[0:v]".to_string();
+    let mut cur = from.to_string();
     for (n, (s, e, text)) in subs.iter().enumerate() {
-        let i = n + 1;
-        let png = dir.path().join(format!("sub_{i:02}.png"));
-        if subtitle_png(text, &png).is_err() {
-            return false;
-        }
-        a.extend(sv!["-i", ps(&png)]);
+        let png = dir.join(format!("sub_{:02}.png", n + 1));
+        subtitle_png(text, &png).ok()?;
+        let i = inp.add(&png);
         chains.push(format!("{cur}[{i}:v]overlay=(W-w)/2:{y}:enable='between(t,{s:.2},{e:.2})'[sv{i}]"));
         cur = format!("[sv{i}]");
     }
+    Some((chains, cur))
+}
+
+fn burn_subtitles(video: &Path, srt: &Path, y: &str, log: &Logger) -> bool {
+    let Ok(dir) = tempfile::tempdir() else { return false };
+    let mut inp = Inputs::new(video);
+    let Some((chains, cur)) = subtitle_chain(srt, y, dir.path(), &mut inp, "[0:v]") else { return false };
+    let mut a = inp.a;
     a.extend(sv!["-filter_complex", chains.join(";"), "-map", cur, "-map", "0:a?"]);
     a.extend(flags(X264));
     a.extend(sv!["-c:a", "copy", "-movflags", "+faststart"]);
@@ -231,30 +252,42 @@ fn burn_subtitles(video: &Path, srt: &Path, y: &str, log: &Logger) -> bool {
 
 // --- Voz y cierre -----------------------------------------------------------------
 
+fn intro_filter(audio: &str, voz: &str, d: f64) -> String {
+    format!(
+        "{audio}volume=enable='between(t,0,{:.2})':volume=0.22[orig];{voz}volume=1.35[voz];\
+         [orig][voz]amix=inputs=2:duration=first:dropout_transition=0,{LOUD}",
+        d + 0.35
+    )
+}
+
 /// Pone la voz al inicio y baja mientras tanto el audio del directo.
 fn mix_intro(video: &Path, mp3: &Path, log: &Logger) -> bool {
     let d = probe_duration(mp3);
     if d <= 0.3 {
         return false;
     }
-    let fc = format!(
-        "[0:a]volume=enable='between(t,0,{:.2})':volume=0.22[orig];[1:a]volume=1.35[voz];\
-         [orig][voz]amix=inputs=2:duration=first:dropout_transition=0,{LOUD}[aout]",
-        d + 0.35
-    );
+    let fc = format!("{}[aout]", intro_filter("[0:a]", "[1:a]", d));
     let mut a = sv!["-i", ps(video), "-i", ps(mp3), "-filter_complex", fc, "-map", "0:v", "-map", "[aout]", "-c:v", "copy"];
     a.extend(flags(AAC));
     a.extend(sv!["-movflags", "+faststart"]);
     ff_replace(a, video, "_voztmp", 180).map_err(|e| log.log("editor", format!("No se pudo mezclar voz en off: {e}"))).is_ok()
 }
 
+const W: u32 = 1080;
+const H: u32 = 1920;
+
 fn outro_card(frame: &Path, out: &Path, channel: &str) -> Result<()> {
-    const W: u32 = 1080;
-    const H: u32 = 1920;
     let mut img = match image::open(frame) {
         Ok(f) => draw::blur(&imageops::resize(&f.to_rgba8(), W, H, Lanczos3), 10.0),
         Err(_) => RgbaImage::from_pixel(W, H, Rgba([10, 12, 16, 255])),
     };
+    draw::over(&mut img, &outro_layer(channel)?, 0, 0);
+    Ok(image::DynamicImage::ImageRgba8(img).to_rgb8().save(out)?)
+}
+
+/// El cierre sin fondo: oscurece lo que haya detrás y pone la tarjeta.
+fn outro_layer(channel: &str) -> Result<RgbaImage> {
+    let mut img = draw::blank(W, H);
     draw::over(&mut img, &RgbaImage::from_pixel(W, H, Rgba([6, 8, 12, 162])), 0, 0);
     // La tarjeta va en su propia capa para que se vea el fondo a través
     let rect = (100.0, 600.0, 880.0, 720.0);
@@ -301,7 +334,7 @@ fn outro_card(frame: &Path, out: &Path, channel: &str) -> Result<()> {
         x += w + gap;
     }
     center(&mut img, y + ph + 44.0, "CLIPS NUEVOS TODOS LOS DÍAS", 26.0, [168, 180, 198, 255]);
-    Ok(image::DynamicImage::ImageRgba8(img).to_rgb8().save(out)?)
+    Ok(img)
 }
 
 /// El audio de cierre se guarda para no gastar créditos en cada clip.
@@ -315,7 +348,11 @@ fn outro_audio(s: &Settings, log: &Logger) -> Option<PathBuf> {
     (ready || voice::synthesize(text, &cached, &s.voice_name, log)).then_some(cached)
 }
 
-pub fn append_outro(video: &Path, s: &Settings, log: &Logger) -> bool {
+fn outro_secs(mp3: Option<&Path>) -> f64 {
+    mp3.map_or(2.6, |m| (probe_duration(m) + 0.35).max(2.4))
+}
+
+fn append_outro(video: &Path, s: &Settings, log: &Logger) -> bool {
     let total = probe_duration(video);
     let Ok(dir) = tempfile::tempdir() else { return false };
     if total < 5.0 {
@@ -328,7 +365,7 @@ pub fn append_outro(video: &Path, s: &Settings, log: &Logger) -> bool {
         return false;
     }
     let mp3 = outro_audio(s, log);
-    let dur = mp3.as_ref().map_or(2.6, |m| (probe_duration(m) + 0.35).max(2.4));
+    let dur = outro_secs(mp3.as_deref());
     let mut a = sv!["-loop", "1", "-t", format!("{dur:.2}"), "-i", ps(&card)];
     match &mp3 {
         Some(m) => a.extend(sv![
@@ -540,6 +577,133 @@ fn auto_effects(fx: &mut Value, meta: &Value, raw: &Path, dur: f64, log: &Logger
     }
 }
 
+/// Imágenes fijas que van sobre el clip.
+struct Art<'a> {
+    badge: Option<&'a Path>,
+    wm: Option<&'a Path>,
+    cap: Option<&'a Path>,
+    crop: bool,
+}
+
+/// Formato vertical con marca y titular. Devuelve los filtros, la etiqueta final y la altura de los subtítulos.
+fn compose(raw: &Path, fx: &Value, art: &Art, inp: &mut Inputs, main: &str) -> (String, String, String) {
+    let mut add = |p: Option<&Path>| p.map(|p| inp.add(p));
+    let (badge, wm, cap) = (add(art.badge), add(art.wm), add(art.cap));
+    let mut sub_y = "H-h-300".to_string();
+    let low = "W-w-36:(H/2)+200".to_string();
+    let top = "(W-w)/2:105".to_string();
+    let (mut fc, layers) = if gs(fx, "layout") != "normal" {
+        let cam_i = inp.add(raw);
+        let (f, pos) = effects::layout_filter(fx, effects::probe_dims(raw), main, &format!("[{cam_i}:v]"));
+        sub_y = pos.sub_y;
+        (f, vec![(badge, pos.badge), (cap, pos.caption), (wm, pos.wm)])
+    } else if art.crop {
+        let f = format!("{main}scale=1080:1920:force_original_aspect_ratio=increase,crop=1080:1920[v0]");
+        (f, vec![(badge, top), (wm, low)])
+    } else {
+        let f = format!(
+            "{main}split=2[ma][mb];[ma]scale=1080:1920:force_original_aspect_ratio=increase,crop=1080:1920,\
+             boxblur=24:4,eq=brightness=-0.12[bg];\
+             [mb]scale=1080:-2:force_original_aspect_ratio=decrease[fg];[bg][fg]overlay=(W-w)/2:(H-h)/2[v0]"
+        );
+        (f, vec![(badge, top), (cap, "x='(W-w)/2':y='max(190,640-h)'".into()), (wm, low)])
+    };
+    let mut cur = "[v0]".to_string();
+    for (i, pos) in layers {
+        if let Some(i) = i {
+            fc += &format!(";{cur}[{i}:v]overlay={pos}[l{i}]");
+            cur = format!("[l{i}]");
+        }
+    }
+    (fc, cur, sub_y)
+}
+
+/// Zoom, marca, subtítulos, voz y cierre en una sola codificación.
+#[allow(clippy::too_many_arguments)]
+fn one_pass(
+    raw: &Path, out: &Path, fx: &Value, art: &Art, srt: Option<&Path>, voz: Option<&Path>, outro: bool, s: &Settings, log: &Logger,
+) -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let total = probe_duration(raw);
+    if total < 1.0 {
+        bail!("corte ilegible");
+    }
+    let mut inp = Inputs::new(raw);
+    let mut fc: Vec<String> = vec![];
+    let mut main = "[0:v]".to_string();
+    if let Some((extra, chains, cur)) = effects::filters(raw, fx, dir.path(), inp.n) {
+        inp.n += extra.iter().filter(|x| *x == "-i").count();
+        inp.a.extend(extra);
+        fc.extend(chains);
+        main = cur;
+    }
+    let (f, mut cur, sub_y) = compose(raw, fx, art, &mut inp, &main);
+    fc.push(f);
+    if let Some((chains, c)) = srt.and_then(|p| subtitle_chain(p, &sub_y, dir.path(), &mut inp, &cur)) {
+        fc.extend(chains);
+        cur = c;
+    }
+
+    // Mismo tratamiento de audio que paso a paso
+    let same = "aresample=44100,aformat=channel_layouts=stereo,asetpts=PTS-STARTPTS";
+    let mut audio = format!("[0:a]{LOUD}");
+    if let Some((v, d)) = voz.map(|v| (v, probe_duration(v))).filter(|x| x.1 > 0.3) {
+        let i = inp.add(v);
+        audio = format!("{audio}[a0];{}", intro_filter("[a0]", &format!("[{i}:a]"), d));
+    }
+    fc.push(format!("{audio},{same}[a1]"));
+
+    let mut want = total;
+    // Igual que antes, los clips de menos de 5 s van sin cierre
+    if outro && total >= 5.0 {
+        let mp3 = outro_audio(s, log);
+        let dur = outro_secs(mp3.as_deref());
+        want += dur;
+        let card = dir.path().join("cierre.png");
+        outro_layer(&s.channel_name)?.save(&card)?;
+        let c = inp.add(&card);
+        // zoompan no avisa bien de su final y fps seguiría repitiendo el último cuadro: se cuenta cuántos tocan
+        let frames = (total * 30.0).round() as i64;
+        fc.push(format!("{cur}fps=30,trim=end_frame={frames},setsar=1,format=yuv420p,setpts=PTS-STARTPTS,split=2[v1][last]"));
+        let n = (dur * 30.0).round() as i64;
+        // El fondo del cierre es el último cuadro, desenfocado y quieto
+        fc.push(format!(
+            "[last]trim=start={:.2},trim=end_frame=1,gblur=sigma=10,loop=loop={}:size=1:start=0,setpts=N/30/TB[lb];\
+             [lb][{c}:v]overlay=0:0,trim=end_frame={n},setsar=1,format=yuv420p[v2]",
+            (total - 0.3).max(0.1),
+            n - 1
+        ));
+        let tail = format!("apad,atrim=0:{dur:.2},aresample=44100,aformat=channel_layouts=stereo,{LOUD},{same}[a2]");
+        match &mp3 {
+            Some(m) => {
+                let i = inp.add(m);
+                fc.push(format!("[{i}:a]{tail}"));
+            }
+            None => fc.push(format!("anullsrc=r=44100:cl=stereo:d={dur:.2},{same}[a2]")),
+        }
+        fc.push("[v1][a1][v2][a2]concat=n=2:v=1:a=1[vout][aout]".into());
+    } else {
+        fc.push(format!("{cur}null[vout];[a1]anull[aout]"));
+    }
+
+    let tmp = out.with_file_name(format!("{}_pasada.mp4", stem(out)));
+    let mut a = inp.a;
+    a.extend(sv!["-filter_complex", fc.join(";"), "-map", "[vout]", "-map", "[aout]"]);
+    a.extend(flags(X264).chain(flags(AAC)));
+    a.extend(sv!["-movflags", "+faststart"]);
+    let r = ff(a, &tmp, 600).map_err(anyhow::Error::msg).and_then(|_| {
+        let got = probe_duration(&tmp);
+        if (got - want).abs() > 1.0 {
+            bail!("duró {got:.1} s y debía durar {want:.1} s");
+        }
+        Ok(std::fs::rename(&tmp, out)?)
+    });
+    if r.is_err() {
+        rm(&tmp);
+    }
+    r
+}
+
 /// Crea el MP4, la portada y los datos del clip.
 pub fn render_clip(source: &Path, clip: &Clip, out_dir: &Path, meta: &Value, s: &Settings, log: &Logger) -> Result<Value> {
     ffmpeg()?;
@@ -551,31 +715,30 @@ pub fn render_clip(source: &Path, clip: &Clip, out_dir: &Path, meta: &Value, s: 
     let (cover, srt) = (file("_portada.jpg"), file(".srt"));
     let _clean = Cleanup(vec![raw.clone(), fx_cut.clone(), badge.clone(), wm.clone(), cap.clone()]);
 
+    let campaign = gb(meta, "campaign");
+    let outro = s.enable_outro_cta && !campaign;
     let mut a = sv!["-ss", format!("{:.2}", clip.start), "-i", ps(source), "-t", format!("{:.2}", clip.duration)];
+    // El clip con cierre siempre sale a 30 cuadros: editar los demás es trabajo perdido
+    if saving() && outro && effects::probe_fps(source) > 30.5 {
+        a.extend(sv!["-vf", "fps=30"]);
+    }
     a.extend(flags("-c:v libx264 -preset veryfast -crf 22").chain(flags(AAC)));
     if let Err(e) = ff(a, &raw, 240) {
         bail!("Error cortando clip {}: {e}", clip.index);
     }
-    let has_srt = whisper::clip_srt(&raw, &srt, s, log);
+    let has_srt = match &clip.segs {
+        Some(g) if s.auto_subtitles => !g.is_empty() && write_atomic(&srt, whisper::to_srt(g).as_bytes()).is_ok(),
+        _ => whisper::clip_srt(&raw, &srt, s, log),
+    };
 
     let given = meta.get("effects").cloned().unwrap_or(Value::Null);
     let mut fx = effects::normalize(&given, clip.duration);
     if !truthy(Some(&given)) && env_not_off("AUTO_ZOOM") {
         auto_effects(&mut fx, meta, &raw, clip.duration, log);
     }
-    let main_src = if effects::apply(&raw, &fx_cut, &fx, log) { &fx_cut } else { &raw };
 
     // En campañas el clip es de la marca: sin nada de Hoy También
-    let campaign = gb(meta, "campaign");
-    let mut inputs = sv!["-i", ps(main_src)];
-    let mut next = 1;
-    let mut add = |p: &Path| {
-        inputs.extend(sv!["-i", ps(p)]);
-        next += 1;
-        next - 1
-    };
     let brand = format!("{}  |  {}", s.watermark_text, gsd(meta, "handle", "@streamer"));
-    let badge_i = (!campaign && badge_png(&brand, &badge).is_ok()).then(|| add(&badge));
     let has_wm = if campaign {
         let logo = PathBuf::from(gs(&meta["campaign"], "logo"));
         logo.is_file()
@@ -585,54 +748,54 @@ pub fn render_clip(source: &Path, clip: &Clip, out_dir: &Path, meta: &Value, s: 
     } else {
         watermark_png(&s.watermark_text, &wm).is_ok()
     };
-    let wm_i = has_wm.then(|| add(&wm));
-    let cap_i = hook_png(&clip.title, &cap).is_ok().then(|| add(&cap));
-
-    let mut sub_y = "H-h-300".to_string();
-    let low = "W-w-36:(H/2)+200".to_string();
-    let top = "(W-w)/2:105".to_string();
-    let (mut fc, layers) = if gs(&fx, "layout") != "normal" {
-        let cam_i = add(&raw);
-        let (f, pos) = effects::layout_filter(&fx, effects::probe_dims(&raw), "[0:v]", &format!("[{cam_i}:v]"));
-        sub_y = pos.sub_y;
-        (f, vec![(badge_i, pos.badge), (cap_i, pos.caption), (wm_i, pos.wm)])
-    } else if s.clip_layout == "crop" {
-        ("[0:v]scale=1080:1920:force_original_aspect_ratio=increase,crop=1080:1920[v0]".into(), vec![(badge_i, top), (wm_i, low)])
-    } else {
-        let f = "[0:v]scale=1080:1920:force_original_aspect_ratio=increase,crop=1080:1920,boxblur=24:4,eq=brightness=-0.12[bg];\
-                 [0:v]scale=1080:-2:force_original_aspect_ratio=decrease[fg];[bg][fg]overlay=(W-w)/2:(H-h)/2[v0]";
-        (f.into(), vec![(badge_i, top), (cap_i, "x='(W-w)/2':y='max(190,640-h)'".into()), (wm_i, low)])
+    let art = Art {
+        badge: (!campaign && badge_png(&brand, &badge).is_ok()).then_some(badge.as_path()),
+        wm: has_wm.then_some(wm.as_path()),
+        cap: hook_png(&clip.title, &cap).is_ok().then_some(cap.as_path()),
+        crop: s.clip_layout == "crop",
     };
-    let mut cur = "[v0]".to_string();
-    for (i, pos) in layers {
-        if let Some(i) = i {
-            fc += &format!(";{cur}[{i}:v]overlay={pos}[l{i}]");
-            cur = format!("[l{i}]");
+    let subs = has_srt.then_some(srt.as_path());
+
+    let intro = if clip.intro_voice.is_empty() { &clip.title } else { &clip.intro_voice }.trim().to_string();
+    let mp3 = file("_voz.mp3");
+    let voiced = || s.enable_voiceover && !intro.is_empty() && !campaign && voice::synthesize(&intro, &mp3, &s.voice_name, log);
+    let mut ready = None;
+    let mut done = false;
+    if saving() {
+        let v = voiced();
+        ready = Some(v);
+        match one_pass(&raw, &final_mp4, &fx, &art, subs, v.then_some(mp3.as_path()), outro, s, log) {
+            Ok(()) => {
+                done = true;
+                log.log("editor", format!("Clip armado en una pasada: {name}.mp4"));
+            }
+            Err(e) => log.log("editor", format!("No se pudo armar en una pasada, sigo paso a paso: {e}")),
         }
     }
-    fc += &format!(";{cur}null[vout]");
-    let mut a = inputs;
-    a.extend(sv!["-filter_complex", fc, "-map", "[vout]", "-map", "0:a?", "-af", LOUD]);
-    a.extend(flags(X264).chain(flags(AAC)));
-    a.extend(sv!["-movflags", "+faststart"]);
-    if let Err(e) = ff(a, &final_mp4, 300) {
-        bail!("Error renderizando clip {}: {e}", clip.index);
-    }
-
-    if has_srt && burn_subtitles(&final_mp4, &srt, &sub_y, log) {
-        log.log("editor", format!("Subtítulos quemados en {name}.mp4 ({})", fname(&srt)));
-    }
-    let intro = if clip.intro_voice.is_empty() { &clip.title } else { &clip.intro_voice }.trim().to_string();
-    if s.enable_voiceover && !intro.is_empty() && !campaign {
-        let mp3 = file("_voz.mp3");
-        if voice::synthesize(&intro, &mp3, &s.voice_name, log) && mix_intro(&final_mp4, &mp3, log) {
+    if !done {
+        let main_src = if effects::apply(&raw, &fx_cut, &fx, log) { &fx_cut } else { &raw };
+        let mut inp = Inputs::new(main_src);
+        let (mut fc, cur, sub_y) = compose(&raw, &fx, &art, &mut inp, "[0:v]");
+        fc += &format!(";{cur}null[vout]");
+        let mut a = inp.a;
+        a.extend(sv!["-filter_complex", fc, "-map", "[vout]", "-map", "0:a?", "-af", LOUD]);
+        a.extend(flags(X264).chain(flags(AAC)));
+        a.extend(sv!["-movflags", "+faststart"]);
+        if let Err(e) = ff(a, &final_mp4, 300) {
+            rm(&mp3);
+            bail!("Error renderizando clip {}: {e}", clip.index);
+        }
+        if has_srt && burn_subtitles(&final_mp4, &srt, &sub_y, log) {
+            log.log("editor", format!("Subtítulos quemados en {name}.mp4 ({})", fname(&srt)));
+        }
+        if ready.unwrap_or_else(voiced) && mix_intro(&final_mp4, &mp3, log) {
             log.log("editor", format!("Voz en off agregada en {name}.mp4 ({})", s.voice_name));
         }
-        rm(&mp3);
+        if outro {
+            append_outro(&final_mp4, s, log);
+        }
     }
-    if s.enable_outro_cta && !campaign {
-        append_outro(&final_mp4, s, log);
-    }
+    rm(&mp3);
     let final_dur = Some(probe_duration(&final_mp4)).filter(|d| *d > 0.0).unwrap_or(clip.duration);
     expressive_cover(&final_mp4, &clip.title, &cover, log);
 
@@ -668,6 +831,7 @@ pub fn render_clip(source: &Path, clip: &Clip, out_dir: &Path, meta: &Value, s: 
         "effects": if effects::has_effects(&fx) { fx } else { json!({}) },
         "campaign": meta.get("campaign").filter(|c| truthy(Some(c))),
         "platforms": s.publish_platforms,
+        "solo_volumen": clip.by_volume,
         "status": "pendiente_revision",
     });
     write_json(&file(".json"), &record)?;
@@ -699,5 +863,34 @@ mod tests {
         let s = split_subs(&[(0.0, 10.0, "uno dos tres cuatro cinco".into())]);
         assert_eq!(s.len(), 2);
         assert_eq!((s[0].2.as_str(), s[1].2.as_str(), s[1].1), ("uno dos tres cuatro", "cinco", 10.0));
+    }
+
+    /// Mismo clip con el modo anterior y con el de ahorro, para compararlos. Se corre a mano:
+    /// PRUEBA_VIDEO=... PRUEBA_INICIO=79 PRUEBA_FIN=126 MODO_AHORRO=0|1 cargo test --release comparar -- --ignored --nocapture
+    #[test]
+    #[ignore]
+    fn comparar() {
+        load_env();
+        let get = |k: &str| std::env::var(k).unwrap();
+        let (video, start, end) = (PathBuf::from(get("PRUEBA_VIDEO")), get("PRUEBA_INICIO"), get("PRUEBA_FIN"));
+        let (start, end): (f64, f64) = (start.parse().unwrap(), end.parse().unwrap());
+        let title = "Nadie esperaba lo que pasó aquí".to_string();
+        let mut clip = Clip { index: 1, start, end, duration: end - start, score: 9.0, title, ..Default::default() };
+        // Texto ya escuchado, como lo deja la elección de momentos
+        if let Ok(j) = std::env::var("PRUEBA_TEXTO") {
+            let v = read_json(Path::new(&j)).unwrap();
+            let g = arr(&v, "segments").iter();
+            let off: f64 = get("PRUEBA_DESDE").parse().unwrap(); // dónde empieza el tramo escuchado
+            let g: Vec<_> =
+                g.map(|x| whisper::Seg { start: gf(x, "start") + off, end: gf(x, "end") + off, text: gs(x, "text") }).collect();
+            clip.segs = crate::clipper::reuse(&g, &[(off, end + 4.0)], start, end);
+        }
+        let out = output().join(if saving() { "prueba_ahorro" } else { "prueba_antes" });
+        let meta = json!({"id": "prueba", "streamer_id": "prueba", "streamer_name": "Prueba", "handle": "@prueba"});
+        HEAVY_LOW.store(low_power(), std::sync::atomic::Ordering::Relaxed);
+        let t = std::time::Instant::now();
+        let log = Logger::new(logs().join("prueba.log"));
+        render_clip(&video, &clip, &out, &meta, &Settings::load(), &log).unwrap();
+        println!("{} en {:.1} s", out.display(), t.elapsed().as_secs_f64());
     }
 }

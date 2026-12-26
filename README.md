@@ -28,14 +28,18 @@ Lo único que sigue en Python es `hoyclips/whisper_helper.py`, que transcribe co
 - **Radar** (`radar.rs`): busca directos y videos recientes de los canales que sigues, en [config/streamers.json](config/streamers.json). También acepta un enlace o un archivo local.
 - **Descarga** (`downloader.rs`): baja el material con `yt-dlp`, con límites de duración y resolución.
 - **Momentos virales** (`clipper.rs`, `llm.rs`): encuentra los picos de audio y, si eliges un modelo de IA, decide cuáles valen la pena y escribe título, gancho, descripción y hashtags.
+- **Modelos** (`llm.rs`): en el panel se elige uno, de Gemini o de Claude, para los clips, otro para las respuestas a comentarios y un respaldo que entra solo si el elegido falla o llega a su límite. Ninguna llamada usa servidores MCP ni otras herramientas. Cada una deja su tiempo y sus tokens en `logs/ia.jsonl`.
 
 **Editar**
 - **Formato 9:16** (`editor.rs`): vertical de 1080x1920 con la marca, el nombre del canal, subtítulos con Whisper, audio a -14 LUFS, portada y un cierre que pide seguir la cuenta.
+- **Modo ahorro**: no repite la transcripción, no edita cuadros que luego se tiran y arma el clip en una sola pasada. `MODO_AHORRO=0` en `.env` vuelve al modo anterior.
+- **Núcleos de bajo consumo**: las tareas editan y transcriben con menos calor y más despacio; el piloto sigue subiendo mientras tanto y arranca antes la tanda siguiente. Si la reserva de clips baja de 75 minutos, pasa solo a velocidad normal y vuelve al ahorro cuando hay reserva. `NUCLEOS_BAJO_CONSUMO=0` lo apaga.
 - **Editor de efectos** (`effects.rs`): zooms, círculos y flechas en el momento exacto, y diseños normal, pantalla dividida o streamer grande.
 - **Voz de introducción** (`voice.rs`): ElevenLabs o Edge.
 - **Revisión de audio** (`copyright.rs`): avisa en local si el clip parece llevar música protegida.
 
 **Publicar**
+- **Sin títulos genéricos**: si fallan la transcripción o la IA, o si la IA elige un tramo que no se transcribió, el clip espera revisión.
 - **Cola de revisión** (`publisher.rs`): aprobar, descartar, volver a editar, cambiar la miniatura y publicar.
 - **Redes**: Facebook Reels (`facebook.rs`), YouTube Shorts (`youtube.rs`) y TikTok a través de Buffer (`tiktok.rs`). Cada red se conecta, se comprueba y se apaga por separado en el panel (`conexiones.rs`).
 - **Piloto automático** (`piloto.rs`): cada 5 minutos revisa el flujo y procesa un solo material a la vez. Tiene separación entre subidas y máximo por día.
@@ -45,6 +49,10 @@ Lo único que sigue en Python es `hoyclips/whisper_helper.py`, que transcribe co
 **Medir y crecer**
 - **Comunidad** (`comunidad.rs`): vistas, seguidores, comentarios con respuesta sugerida por IA, comparación de ganchos, recomendaciones y candidatos a segunda parte.
 - **Campañas** (`campanas.rs`): busca campañas de Content Rewards, crea clips para ellas y avisa del plazo para registrarlos. Estos clips siempre esperan tu aprobación.
+
+## Desde el teléfono
+
+El panel solo escucha en esta Mac. Para abrirlo desde el teléfono se comparte con [Tailscale](https://tailscale.com), dentro de tu red privada y sin abrirlo a internet: `tailscale serve --bg --https=8443 http://127.0.0.1:8770`. En `.env`, `PANEL_TAILSCALE` es la dirección exacta que da ese comando (con `:8443`) y `PANEL_CUENTA`, la única cuenta que puede entrar. Si faltan, solo se abre en la Mac. No uses `tailscale funnel`: eso lo haría público, y el panel lo rechaza.
 
 ## Uso rápido en Mac
 

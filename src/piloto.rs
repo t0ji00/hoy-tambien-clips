@@ -12,9 +12,17 @@ use std::sync::{Condvar, Mutex};
 
 const CADA: std::time::Duration = std::time::Duration::from_secs(300);
 const MAX_INTENTOS: i64 = 3;
-const PEGADA_MIN: i64 = 90;
+/// Minutos sin avanzar para dar una tarea por pegada. En bajo consumo, transcribir un video entero pasa de una hora.
+fn stuck_min() -> i64 {
+    if low_power() { 240 } else { 90 }
+}
 const MIN_LIBRE_GB: f64 = 20.0;
 const MAX_POR_REVISAR: usize = 10;
+/// Con los núcleos de bajo consumo la tanda tarda más: la siguiente arranca cuando queda este rato de clips por subir.
+const ANTES_MIN: i64 = 150;
+/// Con menos minutos que estos para necesitar un clip nuevo se trabaja a velocidad normal; con los otros se vuelve a ahorrar.
+const RESERVA_CORTA: i64 = 75;
+const RESERVA_BUENA: i64 = 105;
 
 fn file() -> PathBuf {
     logs().join("piloto_estado.json")
@@ -142,36 +150,76 @@ fn only_youtube(rules: &publisher::Rules, clip: &Value) -> bool {
     b.contains("facebook") && b.contains("tiktok")
 }
 
+/// Clips que se pueden subir ya.
+fn ready_clips<'a>(queue: &'a [Value], rules: &publisher::Rules, blocked: bool) -> Vec<&'a Value> {
+    queue
+        .iter()
+        .filter(|c| gs(c, "status") == "aprobado" && !gb(c, "campaign") && !publisher::held_for_music(c))
+        // Los que solo pueden ir a YouTube esperan a que se levante el límite
+        .filter(|c| !blocked || !only_youtube(rules, c))
+        .collect()
+}
+
+/// Minutos hasta que haga falta un clip nuevo para no saltarse una subida. Nada si no hay ritmo que cuidar.
+fn reserve_min() -> Option<i64> {
+    let st = load_state();
+    let gap = gi(&st, "separacion_min");
+    if !gb(&st, "activo") || gap <= 0 {
+        return None;
+    }
+    let n = ready_clips(&load_queue(), &publisher::Rules::load(), publisher::youtube_blocked().is_some()).len() as i64;
+    let last = recent(&st).iter().filter_map(|x| parse_dt(&vs(x))).max();
+    let wait = last.map_or(0, |d| (d + Duration::minutes(gap) - Local::now()).num_minutes().max(0));
+    Some(wait + n * gap)
+}
+
+fn slow_ok(reserve: Option<i64>, was_slow: bool) -> bool {
+    reserve.is_none_or(|m| m >= if was_slow { RESERVA_CORTA } else { RESERVA_BUENA })
+}
+
+/// ¿Hay clips de sobra para trabajar despacio? Lo consultan las tareas mientras editan y transcriben.
+pub fn can_go_slow() -> bool {
+    static LAST: Mutex<Option<bool>> = Mutex::new(None);
+    let mut last = LAST.lock().unwrap_or_else(|e| e.into_inner());
+    let r = reserve_min();
+    let slow = slow_ok(r, last.unwrap_or(false));
+    if *last != Some(slow) {
+        *last = Some(slow);
+        let left = r.map_or("sin ritmo que cuidar".into(), |m| format!("reserva de {m} min"));
+        log().log("consumo", format!("{} ({left}).", if slow { "Núcleos de bajo consumo" } else { "Velocidad normal" }));
+    }
+    slow
+}
+
 fn tick() {
     let now = Local::now();
     let s = Settings::load();
 
-    // 1. Con una tarea corriendo solo se vigila
+    // 1. Con una tarea corriendo se vigila; en bajo consumo, además se sigue subiendo
     let pids = running_pids();
-    if !pids.is_empty() || panel::is_running() {
+    let busy = !pids.is_empty() || panel::is_running();
+    if busy {
         let p = read_progress();
-        let stuck = parse_dt(&gs(&p, "updated_at")).is_some_and(|d| now - d > Duration::minutes(PEGADA_MIN));
+        let stuck = parse_dt(&gs(&p, "updated_at")).is_some_and(|d| now - d > Duration::minutes(stuck_min()));
         if stuck && !pids.is_empty() {
             pids.iter().for_each(|p| panel::terminate(*p));
-            note(format!("La tarea llevaba más de {PEGADA_MIN} min sin avanzar; la detuve y la reintento luego."));
+            note(format!("La tarea llevaba más de {} min sin avanzar; la detuve y la reintento luego.", stuck_min()));
         } else {
             note(format!("Trabajando: {} · {}", gsd(&p, "streamer", "contenido"), gsd(&p, "stage", "iniciando")));
         }
-        return;
+        if stuck || !low_power() {
+            return;
+        }
+    } else {
+        close_job();
     }
-    close_job();
     send_tiktok(&load_state());
 
     let st = load_state();
     let queue = load_queue();
     let rules = publisher::Rules::load();
     let blocked = publisher::youtube_blocked().is_some();
-    let mut ready: Vec<&Value> = queue
-        .iter()
-        .filter(|c| gs(c, "status") == "aprobado" && !gb(c, "campaign") && !publisher::held_for_music(c))
-        // Los que solo pueden ir a YouTube esperan a que se levante el límite
-        .filter(|c| !blocked || !only_youtube(&rules, c))
-        .collect();
+    let mut ready = ready_clips(&queue, &rules, blocked);
     ready.sort_by_key(|c| (gs(c, "created_at"), gs(c, "clip_id")));
 
     // 2. Subir los clips listos
@@ -191,6 +239,13 @@ fn tick() {
             publish(c, &s, &rules);
         }
         return send_tiktok(&load_state());
+    }
+    if busy {
+        return;
+    }
+    let searching = parse_dt(&gs(&st, "no_buscar_antes")).is_none_or(|d| now >= d);
+    if !ready.is_empty() && low_power() && searching && start_early(ready.len(), gap) {
+        return next_job(&queue, now);
     }
     if !ready.is_empty() {
         let n = ready.len();
@@ -224,6 +279,11 @@ fn tick() {
 
     // 3. Arrancar el siguiente contenido
     next_job(&queue, now);
+}
+
+/// ¿Quedan tan pocos clips que conviene ir preparando los siguientes?
+fn start_early(ready: usize, gap: i64) -> bool {
+    ready as i64 * gap <= ANTES_MIN
 }
 
 fn publish(clip: &Value, s: &Settings, rules: &publisher::Rules) {
@@ -328,7 +388,7 @@ fn next_job(queue: &[Value], now: DateTime<Local>) {
         }
         (gsd(job, "streamer", "Trabajo"), id)
     } else {
-        let review = queue.iter().filter(|c| gs(c, "status") == "pendiente_revision" && !gb(c, "campaign")).count();
+        let review = queue.iter().filter(|c| gs(c, "status") == "pendiente_revision" && !gb(c, "campaign") && !gb(c, "solo_volumen")).count();
         if review >= MAX_POR_REVISAR {
             return note(format!("Hay {review} clips por revisar; espero antes de crear más."));
         }
@@ -368,4 +428,20 @@ pub fn summary() -> Value {
         "reparto": publisher::load_reparto()["activo"],
         "historial": &hist[..hist.len().min(12)],
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn ahorra_solo_con_reserva() {
+        assert!(slow_ok(None, false) && slow_ok(Some(120), false) && slow_ok(Some(80), true));
+        assert!(!slow_ok(Some(80), false) && !slow_ok(Some(60), true) && !slow_ok(Some(0), true));
+    }
+
+    #[test]
+    fn arranca_antes_de_quedarse_sin_clips() {
+        assert!(!start_early(6, 30) && start_early(5, 30) && start_early(1, 60));
+    }
 }

@@ -124,6 +124,16 @@ pub fn env_not_off(k: &str) -> bool {
     !matches!(env_or(k, "true").to_lowercase().as_str(), "0" | "false" | "no")
 }
 
+/// Editar y transcribir en los núcleos de bajo consumo. NUCLEOS_BAJO_CONSUMO=0 lo apaga.
+pub fn low_power() -> bool {
+    env_not_off("NUCLEOS_BAJO_CONSUMO")
+}
+
+/// Menos trabajo repetido al transcribir y editar. MODO_AHORRO=0 vuelve al modo anterior.
+pub fn saving() -> bool {
+    env_not_off("MODO_AHORRO")
+}
+
 pub fn env_int(k: &str, d: i64) -> i64 {
     env(k).parse().unwrap_or(d)
 }
@@ -170,6 +180,10 @@ pub struct Settings {
     pub claude_code_model: String,
     pub gemini_model: String,
     pub agy_model: String,
+    /// Motor y modelo («motor:modelo») para las respuestas a comentarios; vacío = el mismo de los clips
+    pub replies_ai: String,
+    /// Motor y modelo que entran si el elegido falla o llega a su límite; «none» = ninguno
+    pub backup_ai: String,
     pub publish_platforms: Vec<String>,
     pub publish_dry_run: bool,
     pub require_approval: bool,
@@ -213,6 +227,8 @@ impl Settings {
             claude_code_model: env_or("CLAUDE_CODE_MODEL", "sonnet"),
             gemini_model: env_or("GEMINI_MODEL", "gemini-2.5-flash"),
             agy_model: env_or("AGY_MODEL", "gemini-helium-medium"),
+            replies_ai: env("IA_RESPUESTAS"),
+            backup_ai: env_or("IA_RESPALDO", "claude_code:sonnet"),
             publish_platforms: plats.split(',').map(|p| p.trim().to_lowercase()).filter(|p| !p.is_empty()).collect(),
             publish_dry_run: env_bool("PUBLISH_DRY_RUN", true),
             require_approval: env_bool("REQUIRE_APPROVAL", true),

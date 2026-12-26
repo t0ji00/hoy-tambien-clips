@@ -1,4 +1,4 @@
-//! Panel web local (http://localhost:8770). Solo escucha en esta Mac.
+//! Panel web local (http://localhost:8770). Solo escucha en esta Mac; desde el teléfono entra por la red privada de Tailscale.
 use crate::config::*;
 use crate::util::*;
 use crate::{
@@ -393,7 +393,7 @@ fn status() -> Value {
         "stages": by_stage(&|x| json!(stages[x])),
         "models": {
             "llm_backend": s.llm_backend, "agy_model": s.agy_model, "claude_model": s.claude_code_model,
-            "gemini_model": s.gemini_model, "whisper_model": s.whisper_model,
+            "gemini_model": s.gemini_model, "replies_ai": s.replies_ai, "backup_ai": s.backup_ai, "whisper_model": s.whisper_model,
             "voice_provider": if s.enable_voiceover { voice::provider() } else { "none".into() },
             "auto_publish": s.auto_publish, "auto_debate_comment": env_not_off("AUTO_DEBATE_COMMENT"),
             "block_high_copyright": env_bool("BLOCK_HIGH_COPYRIGHT", false),
@@ -597,6 +597,16 @@ fn connection(action: &str, red: &str, b: &Value) -> Result<Value> {
     Ok(json!({"ok": true}))
 }
 
+/// ¿«motor:modelo» es una IA que se puede elegir?
+fn valid_ai(spec: &str) -> bool {
+    match spec.split_once(':') {
+        Some(("claude_code", m)) => ["haiku", "sonnet", "opus"].contains(&m),
+        Some(("gemini", m)) => m.starts_with("gemini-") && re!(r"^[a-z0-9._-]+$").is_match(m),
+        Some(("agy", m)) => re!(r"^[a-z0-9._-]+$").is_match(m),
+        _ => false,
+    }
+}
+
 fn models(b: &Value) -> Reply {
     let low = |k: &str, d: &str| gsd(b, k, d).trim().to_lowercase();
     let backend = low("llm_backend", "agy");
@@ -623,6 +633,16 @@ fn models(b: &Value) -> Reply {
     ] {
         if b.get(k).is_some_and(|v| !v.is_null()) {
             up.push((var, gb(b, k).to_string()));
+        }
+    }
+    // Vacío = las respuestas usan el mismo modelo que los clips
+    for (k, var, extra) in [("replies_ai", "IA_RESPUESTAS", ""), ("backup_ai", "IA_RESPALDO", "none")] {
+        if b.get(k).is_some_and(Value::is_string) {
+            let v = low(k, "");
+            if v != extra && !valid_ai(&v) {
+                return err(400, "Modelo de IA no válido");
+            }
+            up.push((var, v));
         }
     }
     match voice.as_str() {
@@ -793,6 +813,22 @@ fn api_post(path: &str, b: &Value) -> Option<Reply> {
 }
 
 /// Solo el propio panel puede dar órdenes: otra web abierta en el navegador, no.
+/// Quién puede abrir el panel: esta Mac o, si está configurado, la cuenta elegida a través de `tailscale serve`.
+/// Tailscale pone la cabecera de identidad y borra la que mande el cliente; con cualquier señal de reenvío se exige todo.
+fn allowed(get: &dyn Fn(&str) -> String, post: bool, tail_host: &str, tail_user: &str) -> bool {
+    let (host, origin, user) = (get("Host"), get("Origin"), get("Tailscale-User-Login"));
+    let relayed = ["X-Forwarded-For", "X-Forwarded-Host", "X-Forwarded-Proto", "Tailscale-Funnel-Request"].iter().any(|h| !get(h).is_empty());
+    if user.is_empty() && !relayed {
+        return own_origin(&host, if post { &origin } else { "" });
+    }
+    !tail_host.is_empty()
+        && !tail_user.is_empty()
+        && get("Tailscale-Funnel-Request").is_empty()
+        && host.eq_ignore_ascii_case(tail_host)
+        && user.eq_ignore_ascii_case(tail_user)
+        && (origin.is_empty() || origin.eq_ignore_ascii_case(&format!("https://{tail_host}")))
+}
+
 fn own_origin(host: &str, origin: &str) -> bool {
     let name = host.rsplit_once(':').map_or(host, |h| h.0);
     let from = origin.split_once("://").map_or(origin, |o| o.1);
@@ -811,10 +847,11 @@ fn read_body(rq: &mut Request) -> Result<Value> {
 fn handle(mut rq: Request) {
     let url = rq.url().to_string();
     let (path, query) = url.split_once('?').unwrap_or((&url, ""));
-    if *rq.method() == Method::Post {
-        if !own_origin(&head(&rq, "Host"), &head(&rq, "Origin")) {
-            return send_json(rq, 403, &json!({"ok": false, "error": "Origen no permitido"}));
-        }
+    let post = *rq.method() == Method::Post;
+    if !allowed(&|k| head(&rq, k), post, env("PANEL_TAILSCALE").trim(), env("PANEL_CUENTA").trim()) {
+        return send_json(rq, 403, &json!({"ok": false, "error": "Origen no permitido"}));
+    }
+    if post {
         let b = match read_body(&mut rq) {
             Ok(b) => b,
             Err(_) => return send_json(rq, 400, &json!({"ok": false, "error": "JSON inválido"})),
@@ -881,6 +918,28 @@ mod tests {
         assert!(own_origin("localhost:8770", "") && own_origin("localhost:8770", "http://localhost:8770"));
         assert!(!own_origin("localhost:8770", "https://malo.com") && !own_origin("malo.com:8770", ""));
         assert!(!own_origin("localhost:8770", "null"));
+    }
+
+    #[test]
+    fn acceso_desde_el_telefono() {
+        let (h, u) = ("mac.red.ts.net:8443", "yo@x.com");
+        let ok = |hs: &[(&str, &str)], post: bool, th: &str, tu: &str| {
+            let get = |k: &str| hs.iter().find(|x| x.0 == k).map(|x| x.1.to_string()).unwrap_or_default();
+            allowed(&get, post, th, tu)
+        };
+        let me = [("Host", h), ("Tailscale-User-Login", u), ("X-Forwarded-For", "100.1.1.1")];
+        assert!(ok(&me, false, h, u) && ok(&me, true, h, u));
+        assert!(!ok(&me, false, "", "") && !ok(&me, false, h, "") && !ok(&me, false, "otra.red.ts.net", u));
+        assert!(!ok(&[("Host", h), ("Tailscale-User-Login", "otro@x.com")], false, h, u));
+        assert!(!ok(&[("Host", h)], false, h, u) && !ok(&[("Host", h), ("X-Forwarded-For", "1.1.1.1")], false, h, u));
+        // Reenviado que se hace pasar por local, por Funnel o desde otra página
+        assert!(!ok(&[("Host", "localhost:8770"), ("X-Forwarded-For", "1.1.1.1")], false, h, u));
+        assert!(!ok(&[me[0], me[1], ("Tailscale-Funnel-Request", "?1")], false, h, u));
+        assert!(!ok(&[me[0], me[1], ("Origin", "https://malo.com")], true, h, u));
+        assert!(ok(&[me[0], me[1], ("Origin", "https://mac.red.ts.net:8443")], true, h, u));
+        // Desde la propia Mac todo sigue igual
+        assert!(ok(&[("Host", "localhost:8770")], false, h, u) && ok(&[("Host", "127.0.0.1:8770")], true, "", ""));
+        assert!(!ok(&[("Host", "malo.com:8770")], false, h, u));
     }
 
     #[test]

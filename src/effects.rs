@@ -107,7 +107,7 @@ pub fn probe_dims(p: &Path) -> (i64, i64) {
     }
 }
 
-fn probe_fps(p: &Path) -> f64 {
+pub fn probe_fps(p: &Path) -> f64 {
     let t = probe(p, "stream=r_frame_rate", "default=noprint_wrappers=1:nokey=1");
     let (n, d) = t.split_once('/').unwrap_or((&t, "1"));
     let f = n.parse::<f64>().unwrap_or(0.0) / d.parse::<f64>().unwrap_or(1.0);
@@ -187,23 +187,21 @@ fn zoom_exprs(zooms: &[Value]) -> (String, String, String) {
     (z, format!("clip({cx}*iw-iw/zoom/2,0,iw-iw/zoom)"), format!("clip({cy}*ih-ih/zoom/2,0,ih-ih/zoom)"))
 }
 
-/// Corte nuevo con énfasis y zooms. Si falla, el editor sigue con el corte original.
-pub fn apply(raw: &Path, out: &Path, fx: &Value, log: &Logger) -> bool {
+/// Entradas, filtros y etiqueta final de los énfasis y zooms. `first` es el número de la primera entrada nueva.
+pub fn filters(raw: &Path, fx: &Value, work: &Path, first: usize) -> Option<(Vec<String>, Vec<String>, String)> {
     let (zooms, marks) = (arr(fx, "zooms"), arr(fx, "marks"));
-    let Ok(ff) = ffmpeg() else { return false };
     if zooms.is_empty() && marks.is_empty() {
-        return false;
+        return None;
     }
     let (w, h) = probe_dims(raw);
     let (w, h) = (w - w % 2, h - h % 2);
     let fps = probe_fps(raw);
-    let Ok(work) = tempfile::tempdir() else { return false };
     let mut inputs: Vec<String> = vec![];
     let mut chains: Vec<String> = vec![];
     let mut cur = "[0:v]".to_string();
-    let mut idx = 0;
+    let mut idx = first - 1;
     for (i, m) in marks.iter().enumerate() {
-        let png = work.path().join(format!("mark_{i}.png"));
+        let png = work.join(format!("mark_{i}.png"));
         let (px, py) = (gf(m, "x") * w as f64, gf(m, "y") * h as f64);
         let color = hex(&gs(m, "color"));
         let size = gf(m, "size") * h as f64;
@@ -239,16 +237,21 @@ pub fn apply(raw: &Path, out: &Path, fx: &Value, log: &Logger) -> bool {
         ));
         cur = "[vz]".into();
     }
-    if chains.is_empty() {
-        return false;
-    }
+    (!chains.is_empty()).then_some((inputs, chains, cur))
+}
+
+/// Corte nuevo con énfasis y zooms. Si falla, el editor sigue con el corte original.
+pub fn apply(raw: &Path, out: &Path, fx: &Value, log: &Logger) -> bool {
+    let (zooms, marks) = (arr(fx, "zooms"), arr(fx, "marks"));
+    let (Ok(ff), Ok(work)) = (ffmpeg(), tempfile::tempdir()) else { return false };
+    let Some((inputs, chains, cur)) = filters(raw, fx, work.path(), 1) else { return false };
     let mut a = sv!["-y", "-i", ps(raw)];
     a.extend(inputs);
     a.extend(sv![
         "-filter_complex", chains.join(";"), "-map", cur, "-map", "0:a?", "-c:v", "libx264", "-preset", "veryfast",
         "-crf", "20", "-pix_fmt", "yuv420p", "-c:a", "copy", ps(out),
     ]);
-    let err = match run(&mut args(&ff, &a), None, 600) {
+    let err = match run_heavy(&ff, &a, 600) {
         Ok(o) if o.ok && out.exists() => {
             log.log("editor", format!("Efectos aplicados: {} zoom(s), {} énfasis", zooms.len(), marks.len()));
             return true;
@@ -360,7 +363,7 @@ pub fn faces(video: &Path, times: &[f64]) -> Vec<Face> {
     for (i, t) in times.iter().enumerate() {
         let f = dir.path().join(format!("{i}.png"));
         let a = sv!["-y", "-v", "error", "-ss", format!("{t:.2}"), "-i", ps(video), "-frames:v", "1", ps(&f)];
-        let _ = run(&mut args(&ff, &a), None, 60);
+        let _ = run_heavy(&ff, &a, 60);
         let Ok(img) = image::open(&f) else { continue };
         let mut g = gray(&img.to_rgb8());
         haar::equalize(&mut g);

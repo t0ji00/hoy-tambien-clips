@@ -122,7 +122,7 @@ pub fn enqueue(records: &[Value], s: &Settings, log: &Logger) -> Result<usize> {
             if !ids.insert(gs(r, "clip_id")) {
                 continue;
             }
-            let ready = !gb(r, "campaign") && (s.auto_publish || !s.require_approval);
+            let ready = !gb(r, "campaign") && !gb(r, "solo_volumen") && (s.auto_publish || !s.require_approval);
             let mut c = r.clone();
             merge(
                 &mut c,
@@ -147,8 +147,8 @@ pub fn enqueue(records: &[Value], s: &Settings, log: &Logger) -> Result<usize> {
     log.log("publicador", format!("Auto-subida activa: publicando {added} clip(s) en {}...", s.publish_platforms.join(", ")));
     for r in records {
         let id = gs(r, "clip_id");
-        if id.is_empty() || gb(r, "campaign") {
-            continue; // los de campañas esperan aprobación
+        if id.is_empty() || gb(r, "campaign") || gb(r, "solo_volumen") {
+            continue; // los de campañas y los elegidos sin IA esperan aprobación
         }
         if held_for_music(r) {
             edit(&id, |c| c["status"] = json!("pendiente_revision"))?;
@@ -487,6 +487,8 @@ pub fn reedit(id: &str, s: &Settings) -> Result<Value> {
         intro_voice: gsd(&t, "intro_voice", &gs(&t, "title")),
         hook_style: gsd(&t, "hook_style", "intriga"),
         debate_question: gs(&t, "debate_question"),
+        segs: None,
+        by_volume: false,
     };
     let meta = json!({
         "id": gs(&t, "stream_id"), "streamer_id": gs(&t, "streamer_id"), "streamer_name": gs(&t, "streamer_name"),
