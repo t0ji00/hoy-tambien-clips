@@ -1,0 +1,7 @@
+yt-dlp>=2025.1.0
+# Detección de la cámara del streamer para el zoom automático (OpenCV 5 ya no trae Haar)
+opencv-python-headless>=4.8,<5
+# Opcionales para subtítulos locales y títulos con IA:
+# openai-whisper
+# anthropic
+# openai

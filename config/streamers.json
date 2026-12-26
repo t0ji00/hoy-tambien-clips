@@ -1,0 +1,20 @@
+{
+  "streamers": [
+    {
+      "id": "ejemplo",
+      "name": "Canal de ejemplo",
+      "handle": "@canal_de_ejemplo",
+      "language": "es",
+      "platforms": [
+        "youtube"
+      ],
+      "search_query": "directo completo",
+      "channel_url": "",
+      "enabled": false,
+      "priority": 1,
+      "tags": [
+        "clips"
+      ]
+    }
+  ]
+}
