@@ -269,7 +269,9 @@ pub fn apply(raw: &Path, out: &Path, fx: &Value, log: &Logger) -> bool {
 pub struct Positions {
     pub badge: String,
     pub caption: String,
-    pub wm: String,
+    /// Sitios por los que pasa la marca de agua, y el del logo fijo de una campaña.
+    pub wm: [String; 4],
+    pub wm_fixed: String,
     pub sub_y: String,
 }
 
@@ -297,7 +299,8 @@ pub fn layout_filter(fx: &Value, (sw, sh): (i64, i64), main: &str, cam_in: &str)
         let pos = Positions {
             badge: "(W-w)/2:60".into(),
             caption: format!("(W-w)/2:{TOP}-h-40"),
-            wm: format!("W-w-36:{TOP}+30"),
+            wm: ["48:1190", "W-w-48:220", "W-w-190:1190", "48:220"].map(String::from),
+            wm_fixed: format!("W-w-36:{TOP}+30"),
             sub_y: "H-h-120".into(),
         };
         return (fc, pos);
@@ -320,7 +323,8 @@ pub fn layout_filter(fx: &Value, (sw, sh): (i64, i64), main: &str, cam_in: &str)
     let pos = Positions {
         badge: "(W-w)/2:60".into(),
         caption: "(W-w)/2:150".into(),
-        wm: format!("W-w-36:{game_y}+20"),
+        wm: [format!("48:{game_y}+20"), "W-w-150:494".into(), format!("W-w-190:{game_y}+20"), "150:494".into()],
+        wm_fixed: format!("W-w-36:{game_y}+20"),
         sub_y: "H-h-150".into(),
     };
     (fc, pos)

@@ -96,6 +96,26 @@ fn watermark_png(text: &str, out: &Path) -> Result<()> {
     Ok(img.save(out)?)
 }
 
+/// Segundos que la marca de agua pasa en cada sitio.
+const WM_SECS: usize = 8;
+
+/// La marca de agua se apaga, cambia de sitio y vuelve a aparecer, sin cruzar la imagen.
+/// Devuelve el filtro que prepara la imagen y la posición para `overlay`.
+fn moving_mark(i: usize, spots: &[String; 4]) -> (String, String) {
+    let frames = WM_SECS * 30;
+    let fade = format!(
+        "[{i}:v]format=rgba,loop={}:1:0,setpts=N/30/TB,fade=in:0:10:alpha=1,fade=out:{}:10:alpha=1,loop=-1:{frames}:0,setpts=N/30/TB[wm]",
+        frames - 1,
+        frames - 10
+    );
+    let axis = |n: usize| {
+        let v: Vec<&str> = spots.iter().map(|s| s.split(':').nth(n).unwrap_or("0")).collect();
+        let k = format!("mod(floor(t/{WM_SECS}),4)");
+        format!("if(eq({k},0),{},if(eq({k},1),{},if(eq({k},2),{},{})))", v[0], v[1], v[2], v[3])
+    };
+    (fade, format!("x='{}':y='{}':shortest=1", axis(0), axis(1)))
+}
+
 /// Logo de la campaña a opacidad completa sobre una placa oscura.
 fn campaign_logo_png(logo: &Path, out: &Path) -> Result<()> {
     let src = image::open(logo)?;
@@ -583,6 +603,8 @@ struct Art<'a> {
     wm: Option<&'a Path>,
     cap: Option<&'a Path>,
     crop: bool,
+    /// La marca de agua propia cambia de sitio; el logo de una campaña se queda quieto.
+    moving: bool,
 }
 
 /// Formato vertical con marca y titular. Devuelve los filtros, la etiqueta final y la altura de los subtítulos.
@@ -590,13 +612,17 @@ fn compose(raw: &Path, fx: &Value, art: &Art, inp: &mut Inputs, main: &str) -> (
     let mut add = |p: Option<&Path>| p.map(|p| inp.add(p));
     let (badge, wm, cap) = (add(art.badge), add(art.wm), add(art.cap));
     let mut sub_y = "H-h-300".to_string();
-    let low = "W-w-36:(H/2)+200".to_string();
+    // Lejos del titular (arriba), los subtítulos (abajo) y los botones de las apps (derecha, desde la mitad)
+    let mut spots = ["48:1160", "W-w-48:680", "(W-w)/2:1310", "48:680"].map(String::from);
+    let mut low = "W-w-36:(H/2)+200".to_string();
     let top = "(W-w)/2:105".to_string();
     let (mut fc, layers) = if gs(fx, "layout") != "normal" {
         let cam_i = inp.add(raw);
         let (f, pos) = effects::layout_filter(fx, effects::probe_dims(raw), main, &format!("[{cam_i}:v]"));
         sub_y = pos.sub_y;
-        (f, vec![(badge, pos.badge), (cap, pos.caption), (wm, pos.wm)])
+        low = pos.wm_fixed;
+        spots = pos.wm;
+        (f, vec![(badge, pos.badge), (cap, pos.caption), (wm, low)])
     } else if art.crop {
         let f = format!("{main}scale=1080:1920:force_original_aspect_ratio=increase,crop=1080:1920[v0]");
         (f, vec![(badge, top), (wm, low)])
@@ -611,6 +637,12 @@ fn compose(raw: &Path, fx: &Value, art: &Art, inp: &mut Inputs, main: &str) -> (
     let mut cur = "[v0]".to_string();
     for (i, pos) in layers {
         if let Some(i) = i {
+            if art.moving && Some(i) == wm {
+                let (fade, xy) = moving_mark(i, &spots);
+                fc += &format!(";{fade};{cur}[wm]overlay={xy}[l{i}]");
+                cur = format!("[l{i}]");
+                continue;
+            }
             fc += &format!(";{cur}[{i}:v]overlay={pos}[l{i}]");
             cur = format!("[l{i}]");
         }
@@ -753,6 +785,7 @@ pub fn render_clip(source: &Path, clip: &Clip, out_dir: &Path, meta: &Value, s: 
         wm: has_wm.then_some(wm.as_path()),
         cap: hook_png(&clip.title, &cap).is_ok().then_some(cap.as_path()),
         crop: s.clip_layout == "crop",
+        moving: !campaign,
     };
     let subs = has_srt.then_some(srt.as_path());
 
@@ -886,7 +919,11 @@ mod tests {
             clip.segs = crate::clipper::reuse(&g, &[(off, end + 4.0)], start, end);
         }
         let out = output().join(if saving() { "prueba_ahorro" } else { "prueba_antes" });
-        let meta = json!({"id": "prueba", "streamer_id": "prueba", "streamer_name": "Prueba", "handle": "@prueba"});
+        let mut meta = json!({"id": "prueba", "streamer_id": "prueba", "streamer_name": "Prueba", "handle": "@prueba"});
+        // Otro formato: PRUEBA_FORMATO=split
+        if let Ok(l) = std::env::var("PRUEBA_FORMATO") {
+            meta["effects"] = json!({ "layout": l });
+        }
         HEAVY_LOW.store(low_power(), std::sync::atomic::Ordering::Relaxed);
         let t = std::time::Instant::now();
         let log = Logger::new(logs().join("prueba.log"));

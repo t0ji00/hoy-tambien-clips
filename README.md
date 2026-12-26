@@ -32,6 +32,7 @@ Lo único que sigue en Python es `hoyclips/whisper_helper.py`, que transcribe co
 
 **Editar**
 - **Formato 9:16** (`editor.rs`): vertical de 1080x1920 con la marca, el nombre del canal, subtítulos con Whisper, audio a -14 LUFS, portada y un cierre que pide seguir la cuenta.
+- **Marca de agua que se mueve**: pasa por cuatro sitios, 8 segundos en cada uno, lejos del título, los subtítulos y los botones de las apps. El logo de una campaña se queda quieto.
 - **Modo ahorro**: no repite la transcripción, no edita cuadros que luego se tiran y arma el clip en una sola pasada. `MODO_AHORRO=0` en `.env` vuelve al modo anterior.
 - **Núcleos de bajo consumo**: las tareas editan y transcriben con menos calor y más despacio; el piloto sigue subiendo mientras tanto y arranca antes la tanda siguiente. Si la reserva de clips baja de 75 minutos, pasa solo a velocidad normal y vuelve al ahorro cuando hay reserva. `NUCLEOS_BAJO_CONSUMO=0` lo apaga.
 - **Editor de efectos** (`effects.rs`): zooms, círculos y flechas en el momento exacto, y diseños normal, pantalla dividida o streamer grande.
