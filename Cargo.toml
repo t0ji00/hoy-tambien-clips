@@ -1,0 +1,25 @@
+[package]
+name = "hoyclips"
+version = "1.0.0"
+publish = false
+edition = "2024"
+
+[dependencies]
+anyhow = "1.0.105"
+base64 = "0.23.1"
+chrono = "0.4.46"
+image = { version = "0.25.10", default-features = false, features = ["jpeg", "png"] }
+msedge-tts = "0.4.1"
+regex = "1.13.2"
+rustybuzz = "0.20.1"
+serde_json = { version = "1.0.157", features = ["preserve_order", "float_roundtrip"] }
+sha1 = "0.11.0"
+sha2 = "0.11.3"
+tempfile = "3.27.0"
+tiny-skia = "0.12.0"
+tiny_http = "0.12.0"
+unicode-normalization = "0.1.26"
+ureq = { version = "3.6.0", features = ["platform-verifier", "json"] }
+
+[profile.release]
+strip = true

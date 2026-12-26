@@ -16,48 +16,56 @@ Panel local que convierte directos y videos largos en clips verticales: los busc
 
 Las capturas usan cuentas, canales, comentarios y cifras inventados.
 
+## En Rust
+
+El programa es un solo ejecutable hecho en Rust, en `src/`. Trae el panel, el flujo de clips, el piloto automático, el dibujo de textos y efectos, y el detector de caras. Usa tres programas externos: `ffmpeg` para el video, `yt-dlp` para las descargas y Whisper para los subtítulos.
+
+Lo único que sigue en Python es `hoyclips/whisper_helper.py`, que transcribe con `faster-whisper`. Si instalas `whisper-cpp` y guardas su modelo en `modelos/`, el programa lo usa y ese archivo ya no hace falta.
+
 ## Qué hace
 
 **Encontrar y recortar**
-- **Radar** (`radar.py`): busca directos y videos recientes de los canales que sigues, en [config/streamers.json](config/streamers.json). También acepta un enlace o un archivo local.
-- **Descarga** (`downloader.py`): baja el material con `yt-dlp`, con límites de duración y resolución.
-- **Momentos virales** (`clipper.py`, `llm.py`): encuentra los picos de audio y, si eliges un modelo de IA, decide cuáles valen la pena y escribe título, gancho, descripción y hashtags.
+- **Radar** (`radar.rs`): busca directos y videos recientes de los canales que sigues, en [config/streamers.json](config/streamers.json). También acepta un enlace o un archivo local.
+- **Descarga** (`downloader.rs`): baja el material con `yt-dlp`, con límites de duración y resolución.
+- **Momentos virales** (`clipper.rs`, `llm.rs`): encuentra los picos de audio y, si eliges un modelo de IA, decide cuáles valen la pena y escribe título, gancho, descripción y hashtags.
 
 **Editar**
-- **Formato 9:16** (`editor.py`): vertical de 1080x1920 con la marca, el nombre del canal, subtítulos con Whisper, audio a -14 LUFS, portada y un cierre que pide seguir la cuenta.
-- **Editor de efectos** (`effects.py`): zooms, círculos y flechas en el momento exacto, y diseños normal, pantalla dividida o streamer grande.
-- **Voz de introducción** (`voice.py`): ElevenLabs o Chatterbox.
-- **Revisión de audio** (`copyright_check.py`): avisa en local si el clip parece llevar música protegida.
+- **Formato 9:16** (`editor.rs`): vertical de 1080x1920 con la marca, el nombre del canal, subtítulos con Whisper, audio a -14 LUFS, portada y un cierre que pide seguir la cuenta.
+- **Editor de efectos** (`effects.rs`): zooms, círculos y flechas en el momento exacto, y diseños normal, pantalla dividida o streamer grande.
+- **Voz de introducción** (`voice.rs`): ElevenLabs o Edge.
+- **Revisión de audio** (`copyright.rs`): avisa en local si el clip parece llevar música protegida.
 
 **Publicar**
-- **Cola de revisión** (`publisher.py`): aprobar, descartar, volver a editar, cambiar la miniatura y publicar.
-- **Redes**: Facebook Reels (`facebook.py`), YouTube Shorts (`youtube.py`) y TikTok a través de Buffer (`tiktok.py`). Cada red se conecta, se comprueba y se apaga por separado en el panel (`conexiones.py`).
-- **Piloto automático** (`piloto.py`): cada 5 minutos revisa el flujo y procesa un solo material a la vez. Tiene separación entre subidas y máximo por día.
-- **Horas pico** (`horario.py`): calcula las mejores horas con tus propios resultados y puede publicar solo en ellas.
+- **Cola de revisión** (`publisher.rs`): aprobar, descartar, volver a editar, cambiar la miniatura y publicar.
+- **Redes**: Facebook Reels (`facebook.rs`), YouTube Shorts (`youtube.rs`) y TikTok a través de Buffer (`tiktok.rs`). Cada red se conecta, se comprueba y se apaga por separado en el panel (`conexiones.rs`).
+- **Piloto automático** (`piloto.rs`): cada 5 minutos revisa el flujo y procesa un solo material a la vez. Tiene separación entre subidas y máximo por día.
+- **Horas pico** (`horario.rs`): calcula las mejores horas con tus propios resultados y puede publicar solo en ellas.
 - **Reparto por red**: reserva Facebook y TikTok para unos canales y manda los demás a YouTube.
 
 **Medir y crecer**
-- **Comunidad** (`comunidad.py`): vistas, seguidores, comentarios con respuesta sugerida por IA, comparación de ganchos, recomendaciones y candidatos a segunda parte.
-- **Campañas** (`campanas.py`): busca campañas de Content Rewards, crea clips para ellas y avisa del plazo para registrarlos. Estos clips siempre esperan tu aprobación.
+- **Comunidad** (`comunidad.rs`): vistas, seguidores, comentarios con respuesta sugerida por IA, comparación de ganchos, recomendaciones y candidatos a segunda parte.
+- **Campañas** (`campanas.rs`): busca campañas de Content Rewards, crea clips para ellas y avisa del plazo para registrarlos. Estos clips siempre esperan tu aprobación.
 
 ## Uso rápido en Mac
 
-1. Doble clic en `Instalar dependencias.command`.
+1. Doble clic en `Instalar dependencias.command`: instala Rust, `ffmpeg`, `yt-dlp` y Whisper, y compila el programa.
 2. Copia `.env.example` a `.env` y ajusta lo que necesites.
 3. Doble clic en `Abrir panel.command` y entra en `http://localhost:8770`.
 
-`Buscar y clipear ahora.command` corre el flujo completo, `Conectar YouTube.command` autoriza el canal y `Reiniciar panel.command` carga los cambios de código. El piloto necesita la Mac encendida y el panel abierto. Abre un solo panel a la vez.
+`Buscar y clipear ahora.command` corre el flujo completo, `Conectar YouTube.command` autoriza el canal y `Reiniciar panel.command` compila y carga los cambios de código. El piloto necesita la Mac encendida y el panel abierto. Abre un solo panel a la vez.
 
 ## Desde Terminal
 
 ```bash
-python3 -m hoyclips --demo
-python3 -m hoyclips --mode auto
-python3 -m hoyclips --mode url --url "https://www.youtube.com/watch?v=..." --streamer "Canal de ejemplo"
-python3 -m hoyclips --mode file --file "/ruta/al/video.mp4" --streamer "Canal de ejemplo"
+cargo build --release
+target/release/hoyclips panel
+target/release/hoyclips --demo
+target/release/hoyclips --mode auto
+target/release/hoyclips --mode url --url "https://www.youtube.com/watch?v=..." --streamer "Canal de ejemplo"
+target/release/hoyclips --mode file --file "/ruta/al/video.mp4" --streamer "Canal de ejemplo"
 ```
 
-`--clean` borra los clips anteriores del mismo video antes de rehacerlos, `--exclude-used` evita los tramos ya usados y `--campaign` crea clips para una campaña.
+`--clean` borra los clips anteriores del mismo video antes de rehacerlos, `--exclude-used` evita los tramos ya usados y `--campaign` crea clips para una campaña. Las pruebas se corren con `cargo test`.
 
 ## Seguridad al publicar
 
@@ -69,4 +77,4 @@ Contiene solo el código. `config/streamers.json` trae un canal de ejemplo: pon 
 
 ## Licencia
 
-[PolyForm Noncommercial 1.0.0](LICENSE.md): uso y modificación solo para fines no comerciales. La fuente Poppins usa la SIL Open Font License (`marca/fuentes/OFL-Poppins.txt`).
+[PolyForm Noncommercial 1.0.0](LICENSE.md): uso y modificación solo para fines no comerciales. La fuente Poppins usa la SIL Open Font License (`marca/fuentes/OFL-Poppins.txt`). El clasificador de caras de OpenCV (`marca/modelos/`) conserva su propia licencia en la cabecera del archivo.

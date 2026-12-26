@@ -9,6 +9,9 @@ __pycache__/
 *.py[cod]
 .venv/
 .DS_Store
+target/
+modelos/
+!marca/modelos/
 *.mp4
 *.mkv
 *.webm
