@@ -95,10 +95,12 @@ def connect(key: str) -> dict:
         canales += [{**c, "org": org["id"]} for c in d.get("channels") or [] if str(c.get("service", "")).lower() == "tiktok"]
     if not canales:
         raise TikTokError("La clave funciona, pero en Buffer no hay ninguna cuenta de TikTok conectada.")
-    propios = [c for c in canales if "hoytambien" in re.sub(r"[^a-z]", "", c["name"].lower().replace("é", "e"))]
+    # Con varias cuentas de TikTok se usa la que coincide con CHANNEL_HANDLE
+    mio = re.sub(r"[^a-z0-9]", "", os.environ.get("CHANNEL_HANDLE", "").lower())
+    propios = [c for c in canales if mio and mio in re.sub(r"[^a-z0-9]", "", c["name"].lower())] or (canales if len(canales) == 1 else [])
     if not propios:
         nombres = ", ".join(c["name"] for c in canales)
-        raise TikTokError(f"En Buffer está conectada otra cuenta de TikTok ({nombres}). Conecta @hoytambien.clips.")
+        raise TikTokError(f"Buffer tiene varias cuentas de TikTok ({nombres}). Pon la tuya en CHANNEL_HANDLE.")
     c = propios[0]
     prev = _cred()
     _save({"key": key, "org": c["org"], "channel": c["id"], "cuenta": c["name"],

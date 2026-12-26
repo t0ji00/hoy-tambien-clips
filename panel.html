@@ -534,7 +534,7 @@
       <div id="tab-url" class="tab-panel hidden">
         <div class="row">
           <input id="urlInput" type="text" placeholder="https://www.youtube.com/watch?v=... o enlace de directo/VOD" />
-          <input id="urlStreamer" type="text" placeholder="Streamer (ej: Alofoke, Ibai, IShowSpeed)" style="max-width:260px" />
+          <input id="urlStreamer" type="text" placeholder="Nombre del canal" style="max-width:260px" />
           <button class="primary" onclick="runUrl()">Importar y clipear</button>
         </div>
       </div>
@@ -542,7 +542,7 @@
       <div id="tab-file" class="tab-panel hidden">
         <div class="row">
           <input id="fileInput" type="text" placeholder="/ruta/completa/al/video.mp4" />
-          <input id="fileStreamer" type="text" placeholder="Streamer (ej: Kai Cenat)" style="max-width:240px" />
+          <input id="fileStreamer" type="text" placeholder="Nombre del canal" style="max-width:240px" />
           <button class="primary" onclick="runFile()">Recortar archivo</button>
         </div>
       </div>
@@ -742,7 +742,7 @@
       </div>
       <label style="display:flex;gap:8px;align-items:center;margin-top:12px;font-size:13px;cursor:pointer">
         <input type="checkbox" id="piRep" onchange="piSave({reparto:this.checked})" />
-        La Casa de Alofoke 3 en Facebook y TikTok; los demás creadores solo en YouTube
+        Canales principales en Facebook y TikTok; los demás creadores solo en YouTube
       </label>
       <details style="margin-top:10px"><summary style="cursor:pointer;font-size:12.5px;color:var(--muted)">Últimos movimientos</summary>
         <div id="piHist" style="font-size:12.5px;margin-top:6px;line-height:1.7"></div></details>
@@ -769,7 +769,7 @@
         <span style="font-size:12px;color:var(--muted);font-weight:400">Haz clic para activar / desactivar</span>
       </h2>
       <div class="row">
-        <input id="newName" type="text" placeholder="Agregar streamer (ej: Spreen, ElMariana, XQC)" />
+        <input id="newName" type="text" placeholder="Agregar streamer" />
         <input id="newUrl" type="text" placeholder="URL del canal (opcional)" />
         <button onclick="addStreamer()">+ Agregar</button>
       </div>

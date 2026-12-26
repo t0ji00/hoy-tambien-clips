@@ -170,10 +170,10 @@ def find_streams(
     if demo:
         logger.log("radar", "Modo demo activo: generando directo de prueba.")
         chosen = streamers[0] if streamers else {
-            "id": "ishowspeed",
-            "name": "IShowSpeed",
-            "handle": "@IShowSpeed",
-            "tags": ["ishowspeed", "speed", "viral", "clips"],
+            "id": "ejemplo",
+            "name": "Canal de ejemplo",
+            "handle": "@canal_de_ejemplo",
+            "tags": ["viral", "clips"],
         }
         return [
             StreamCandidate(

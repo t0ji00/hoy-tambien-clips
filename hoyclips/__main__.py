@@ -3,8 +3,8 @@
 Ejemplos:
   python -m hoyclips --demo
   python -m hoyclips --mode auto
-  python -m hoyclips --mode url --url "https://www.youtube.com/watch?v=..." --streamer "Alofoke"
-  python -m hoyclips --mode file --file "/ruta/video.mp4" --streamer "Ibai"
+  python -m hoyclips --mode url --url "https://www.youtube.com/watch?v=..." --streamer "Canal de ejemplo"
+  python -m hoyclips --mode file --file "/ruta/video.mp4" --streamer "Canal de ejemplo"
 """
 from __future__ import annotations
 

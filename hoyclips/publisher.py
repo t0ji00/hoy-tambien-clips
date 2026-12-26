@@ -169,7 +169,7 @@ def enqueue_clips(records: list[dict], settings: Settings, logger: RunLogger) ->
 
 
 def load_reparto() -> dict:
-    """Reparto por red: La Casa de Alofoke 3 en Facebook y TikTok; los demás creadores en YouTube."""
+    """Reparto por red: los canales con "principal": true en Facebook y TikTok; los demás en YouTube."""
     from .config import CONFIG_DIR
 
     try:
@@ -193,20 +193,21 @@ def save_reparto(activo: bool) -> dict:
 def blocked_platforms(clip: dict) -> set[str]:
     """Redes donde el dueño del contenido no permite subirlo.
 
-    La Casa de Alofoke 3: autorizada en Facebook, Instagram, TikTok y X; YouTube es exclusivo del canal oficial.
+    En config/streamers.json, "excluir_redes" lista las redes vetadas de cada canal y "principal": true
+    marca los que ocupan Facebook y TikTok (no van a YouTube) cuando el reparto está activo.
     """
     from .config import load_streamers
 
     out: set[str] = set()
+    es_principal = False
     for s in load_streamers():
         if s.get("id") == clip.get("streamer_id"):
             out |= {str(p).lower() for p in s.get("excluir_redes") or []}
-    texto = " ".join(str(clip.get(k) or "") for k in ("title", "source_title", "description", "streamer_name"))
-    es_casa = bool(re.search(r"casa\s+(de\s+)?alofoke|alofoke(['’]s)?\s+(3\s+)?house|\bLCDA\s?3", texto, re.I)) or clip.get("streamer_id") == "casadealofoke3"
-    if es_casa:
+            es_principal = bool(s.get("principal"))
+    if es_principal:
         out.add("youtube")
     elif not clip.get("campaign") and load_reparto()["activo"]:
-        out |= {"facebook", "tiktok"}  # esas redes quedan para La Casa mientras dure la temporada
+        out |= {"facebook", "tiktok"}  # esas redes quedan para los canales principales
     return out
 
 
@@ -520,7 +521,7 @@ def reedit_clip_item(clip_id: str, settings: Settings) -> dict:
         "id": target.get("stream_id", out_dir.name),
         "streamer_id": target.get("streamer_id", ""),
         "streamer_name": target.get("streamer_name", ""),
-        "handle": target.get("handle", "@hoytambien"),
+        "handle": target.get("handle", "@mi_canal"),
         "title": target.get("source_title", ""),
         "url": source_url,
         "effects": target.get("effects") or {},

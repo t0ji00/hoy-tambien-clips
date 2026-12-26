@@ -159,6 +159,7 @@ def find_whisper_python() -> str | None:
     if env_py:
         candidates.append(env_py)
     candidates.extend([
+        str(ROOT / ".venv-voz" / "bin" / "python"),
         str(ROOT.parent / ".venv-voz" / "bin" / "python"),
         str(ROOT / ".venv" / "bin" / "python"),
         str(ROOT.parent / ".venv" / "bin" / "python"),
@@ -227,7 +228,7 @@ class Settings:
             layout = "blur"
         return cls(
             channel_name=os.environ.get("CHANNEL_NAME", "Hoy También").strip(),
-            channel_handle=os.environ.get("CHANNEL_HANDLE", "@hoytambien").strip(),
+            channel_handle=os.environ.get("CHANNEL_HANDLE", "@mi_canal").strip(),
             port=_int_env("HT_PORT", 8770),
             max_streams_per_run=_int_env("MAX_STREAMS_PER_RUN", 2),
             max_download_minutes=_int_env("STREAM_MAX_DOWNLOAD_MINUTES", 45),

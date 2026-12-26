@@ -1,7 +1,7 @@
 #!/bin/bash
 # Doble clic: reinicia el panel de Hoy También Clips (carga los cambios de código nuevos)
 cd "$(dirname "$0")"
-PY=python3; [ -x "../.venv/bin/python" ] && PY="../.venv/bin/python"
+PY=python3; [ -x ".venv/bin/python" ] && PY=".venv/bin/python"
 PIDS=$(lsof -ti tcp:8770 -sTCP:LISTEN 2>/dev/null)
 if [ -n "$PIDS" ]; then
   echo "Deteniendo panel anterior ($PIDS)..."
